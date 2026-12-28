@@ -1,0 +1,91 @@
+# Header: GNU tar lost symlinks on a macOS bind mount, then failed with
+# "Cannot open: Permission denied". It extracts a symlink whose target has ".."
+# as an empty mode-000 placeholder, and puts the symlink in its place at the
+# end if the placeholder still has the same inode number. Apple's virtiofs
+# server has to open a file to look it up, so it answers EACCES for one its
+# owner may not read, unless the guest still holds the server's node for it.
+# The guest gave that node up in two ways, after which stat, chmod and unlink
+# all failed, and a readable file came back with another inode number:
+#
+# 1. The Mac reports the container's own create back about 50 ms later, and
+#    /proc/kiri-fsnotify expires the name. It did so with a time of 0, which on
+#    virtiofs (fc->delete_stale) also sets DCACHE_OP_DELETE: the last dput()
+#    then deleted the dentry, and with it the inode and the server's node,
+#    instead of leaving it for the next lookup to revalidate, as 0013 means to.
+#    Expire it with a time long past.
+# 2. Memory pressure reclaims the dentry. An inode whose mode lacks owner read
+#    now holds the reference 0015 gives a chowned one, until its mode has owner
+#    read again, its last name is removed or the share unmounts.
+#
+# Only on caller_owner (virtiofs) mounts. A file made unreadable on the Mac, or
+# before the VM started, still can't be looked up: only the server could.
+--- a/fs/fuse/fuse_i.h
++++ b/fs/fuse/fuse_i.h
+@@ -1290,6 +1290,7 @@
+ void fuse_invalidate_attr_mask(struct inode *inode, u32 mask);
+ 
+ void fuse_invalidate_entry_cache(struct dentry *entry);
++void fuse_expire_entry_cache(struct dentry *entry);
+ 
+ void fuse_invalidate_atime(struct inode *inode);
+ 
+--- a/fs/fuse/dir.c
++++ b/fs/fuse/dir.c
+@@ -172,6 +172,17 @@
+ void fuse_invalidate_entry_cache(struct dentry *entry)
+ {
+ 	fuse_dentry_settime(entry, 0);
++}
++
++/*
++ * Make the next lookup ask the server about this entry again, but keep the
++ * entry until then. fuse_invalidate_entry_cache() sets the time to 0, which on
++ * virtiofs (delete_stale) also makes the last dput() delete the dentry, and
++ * with it the inode and the server's node. A time long past only expires it.
++ */
++void fuse_expire_entry_cache(struct dentry *entry)
++{
++	fuse_dentry_settime(entry, 1);
+ }
+ 
+ /*
+@@ -2479,6 +2490,17 @@
+ 			dput(parent);
+ 		}
+ 		fuse_chown_pin(inode);
++	} else if (fc->caller_owner && (attr->ia_valid & ATTR_MODE)) {
++		/*
++		 * Apple's server can't look up a file its owner may not read,
++		 * unless it still has the node: keep the inode, and so the
++		 * node, for as long as the mode says so.
++		 */
++		if (!(inode->i_mode & S_IRUSR))
++			fuse_chown_pin(inode);
++		else if (!test_bit(FUSE_I_CHOWN_UID, &fi->state) &&
++			 !test_bit(FUSE_I_CHOWN_GID, &fi->state))
++			fuse_chown_unpin(inode);
+ 	}
+ 
+ 	return 0;
+--- a/fs/notify/kiri_inject.c
++++ b/fs/notify/kiri_inject.c
+@@ -80,7 +80,7 @@
+ 		if (drop && (S_ISDIR(inode->i_mode) || inode->i_nlink <= 1))
+ 			fuse_chown_unpin(inode);
+ 		if (!dropped) {
+-			fuse_invalidate_entry_cache(dentry);
++			fuse_expire_entry_cache(dentry);
+ 			fuse_invalidate_attr(inode);
+ 			fuse_bump_attr_version(inode);
+ 			if (S_ISDIR(inode->i_mode))
+@@ -216,8 +216,8 @@
+ 			/* Expire before looking up so a replacement or in-place
+ 			 * change refreshes attributes and inode before watchers
+ 			 * read; hold cached until after vfs_path_lookup so
+-			 * DCACHE_OP_DELETE does not unhash it before
+-			 * fuse_dentry_revalidate can call fuse_notify_replaced. */
++			 * reclaim can't free it before fuse_dentry_revalidate
++			 * can call fuse_notify_replaced. */
+ 			kiri_drop_dentry(cached, false, op == 'M');
+ 		} else {
+ 			cached = NULL;

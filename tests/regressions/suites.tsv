@@ -27,6 +27,7 @@ bind-readdir-churn	#1152	a full listing of a bind-mounted Mac directory dropped 
 bind-readdirplus-every-batch	#1045	on a macOS virtiofs bind mount only a directory's first readdir batch brought each entry's attributes (READDIRPLUS auto mode), so a stat right after reading the whole directory cost one LOOKUP round trip per entry
 bind-recreate	#402	deleting or replacing a bind-mounted file on the Mac left a stale guest dentry until Apple's cache timeout, causing ENOENT or truncated reads (#399)
 bind-share-ancestors-and-proc-refused	#1013	macOS bind mounts did not block VM root/ancestors of /mnt/mac, /proc/<pid>/root/mnt/mac traversals, or symlinks escaping MAC_SHARES, nor revalidate stored mounts on start and cp
+bind-unreadable-kept	#72	a file made without owner read on a macOS bind mount failed stat, chmod and unlink with EACCES about 50 ms later or after memory pressure, and a readable one changed its inode number, so GNU tar left mode-000 placeholders instead of symlinks
 bind-v-creates	#651	on a Linux host a folder made for a missing bind-mount source was 0750 (the service's umask), so its own user could not look into it; Docker makes it 0755
 bind-v-gone-at-start	#1577	a missing -v source was made when the container was created and never again, so a container whose folder had gone (one under /run, after a reboot) did not start; Docker makes it at every start
 bind-watch-retire	#1043	retiring or deleting an unrelated FSEvents bind root evicted warm metadata on other mounts and flaked bind-fast-cache

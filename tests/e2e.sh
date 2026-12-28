@@ -1513,6 +1513,25 @@ only mac t bind-chown-after-evict "kept=10001:10001/600 other=denied later=10001
   rm -rf "$BIND/ev"
   echo "${out}later=$later new=$new"
 '
+# A file made without owner read stays in reach after the Mac reports its
+# creation back, and after the VM's caches are dropped; a readable one keeps its
+# inode number after that report. GNU tar extracts a symlink with ".." in its
+# target through such a placeholder, and lost the symlink
+# (guest/kernel/patches/0024).
+only mac t bind-unreadable-kept "event=same/0 readable=same evict=same/0 chmod=644 rm=ok" env D="$D" BIND="$BIND" bash -c '
+  mkdir -p "$BIND/ur"
+  $D run --rm --privileged -v "$BIND/ur:/w" alpine sh -c "
+    same() { [ \"\$(stat -c %i \$1 2>&1)\" = \"\$2\" ] && printf same || printf changed; }
+    # Let the daemon start watching the folder first (it looks once a second).
+    sleep 2; cd /w; echo hi > r; (umask 777; : > a; : > b)
+    a=\$(stat -c %i a) r=\$(stat -c %i r); sleep 0.5
+    printf \"event=%s/%s readable=%s \" \"\$(same a \$a)\" \"\$(stat -c %a a 2>&1)\" \"\$(same r \$r)\"
+    sync; echo 2 > /proc/sys/vm/drop_caches
+    printf \"evict=%s/%s \" \"\$(same a \$a)\" \"\$(stat -c %a a 2>&1)\"
+    chmod 644 a; printf \"chmod=%s \" \"\$(stat -c %a a 2>&1)\"
+    rm -f b && [ ! -e b ] && echo rm=ok"
+  rm -rf "$BIND/ur"
+'
 # That chown or chgrp outlives the VM: it is kept on the Mac as the file's
 # trusted.kiri.owner attribute (with a "+" marker on its direct parent
 # directory so un-chowned directories pay zero per-file GETXATTRs) and read
